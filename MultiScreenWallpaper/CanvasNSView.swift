@@ -486,13 +486,16 @@ final class CanvasNSView: NSView {
         draggingIndex = nil
         panAnchor = nil
 
-        // A split handle takes priority; grids have none to hit.
+        // A split handle takes priority; grids have none to hit. The nearest one
+        // wins, since splits at the minimum gap can both be within reach.
         if mgr.layout.arrangement != .grid {
-            for (i, fraction) in mgr.splitFractions.enumerated()
-            where abs(perpendicularDistance(of: pt, fraction: fraction, axis: mgr.layout.axis, in: drawRect)) < hitThreshold {
-                draggingIndex = i
-                selectedIndex = i
-                break
+            let distances = mgr.splitFractions.map {
+                abs(perpendicularDistance(of: pt, fraction: $0, axis: mgr.layout.axis, in: drawRect))
+            }
+            if let nearest = distances.indices.min(by: { distances[$0] < distances[$1] }),
+               distances[nearest] < hitThreshold {
+                draggingIndex = nearest
+                selectedIndex = nearest
             }
         }
 

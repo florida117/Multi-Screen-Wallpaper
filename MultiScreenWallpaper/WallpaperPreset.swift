@@ -7,12 +7,15 @@ import Foundation
 /// The image is referenced by path rather than copied. The app is not sandboxed
 /// (see MultiScreenWallpaper.entitlements), so a plain path stays readable across
 /// launches — the same assumption the session restore already makes. Moving or
-/// deleting the original breaks the preset, which `isAvailable` reports.
+/// deleting the original breaks the preset; `WallpaperManager.isAvailable` reports it.
 struct WallpaperPreset: Codable, Identifiable, Equatable {
     let id: UUID
     var name: String
     var imagePath: String
     var splitFractions: [CGFloat]
+    /// The desk the splits were made for. Nil in presets saved before this was
+    /// recorded, whose splits can only be matched by how many there are.
+    var splitLayout: SplitLayout?
     var zoom: CGFloat
     /// Stored as components because CGSize is not Codable.
     var offsetX: CGFloat
@@ -20,11 +23,12 @@ struct WallpaperPreset: Codable, Identifiable, Equatable {
     var createdAt: Date
 
     init(id: UUID = UUID(), name: String, imagePath: String, splitFractions: [CGFloat],
-         zoom: CGFloat, offset: CGSize, createdAt: Date = Date()) {
+         splitLayout: SplitLayout? = nil, zoom: CGFloat, offset: CGSize, createdAt: Date = Date()) {
         self.id = id
         self.name = name
         self.imagePath = imagePath
         self.splitFractions = splitFractions
+        self.splitLayout = splitLayout
         self.zoom = zoom
         self.offsetX = offset.width
         self.offsetY = offset.height
@@ -34,8 +38,13 @@ struct WallpaperPreset: Codable, Identifiable, Equatable {
     var imageURL: URL { URL(fileURLWithPath: imagePath) }
     var offset: CGSize { CGSize(width: offsetX, height: offsetY) }
 
-    /// False once the underlying image has been moved or deleted.
-    var isAvailable: Bool { FileManager.default.fileExists(atPath: imagePath) }
+    /// The splits to use on `current`, or nil if this preset's were made for a
+    /// different desk and the defaults should be used instead.
+    func fractions(for current: SplitLayout) -> [CGFloat]? {
+        guard current.arrangement != .grid, splitFractions.count == current.splitCount else { return nil }
+        if let splitLayout, splitLayout != current { return nil }
+        return splitFractions.sorted()
+    }
 
     /// Named in the message shown when the image is missing, so the user knows
     /// which file to put back.

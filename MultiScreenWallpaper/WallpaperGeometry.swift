@@ -16,7 +16,7 @@ public enum SplitAxis: Equatable, Sendable {
 }
 
 /// How the connected displays are physically arranged on the desk.
-public enum DisplayArrangement: Equatable, Sendable {
+public enum DisplayArrangement: String, Codable, Equatable, Sendable {
     /// A clean horizontal row — divide the image with draggable vertical split lines.
     case row
     /// A clean vertical column — divide the image with draggable horizontal split lines.
@@ -39,6 +39,54 @@ public struct DisplayLayout: Equatable, Sendable {
         self.arrangement = arrangement
         self.axis = axis
         self.order = order
+    }
+}
+
+// MARK: - Remembering splits
+
+/// The desk a set of split positions was made for: how the displays are arranged
+/// and how much of the split axis each one takes up, in span order. Splits only
+/// make sense on a desk that matches; the number of displays alone is not enough,
+/// since swapping a wide and a narrow one would hand each the other's share.
+public struct SplitLayout: Equatable, Codable, Sendable {
+    public let arrangement: DisplayArrangement
+    /// Whole points; empty for a grid, which has no splits.
+    public let spans: [Int]
+
+    /// `orderedFrames` must be in span order (as `DisplayLayout.order` gives them).
+    public init(arrangement: DisplayArrangement, axis: SplitAxis, orderedFrames: [CGRect]) {
+        self.arrangement = arrangement
+        self.spans = arrangement == .grid ? [] : orderedFrames.map {
+            Int((axis == .horizontal ? $0.width : $0.height).rounded())
+        }
+    }
+
+    /// How many split lines this desk has.
+    public var splitCount: Int { max(spans.count - 1, 0) }
+
+    fileprivate var key: String {
+        "\(arrangement.rawValue):" + spans.map(String.init).joined(separator: ",")
+    }
+}
+
+/// The split positions last used on each desk, so unplugging a display and
+/// plugging it back in brings the user's own splits back, not the defaults.
+public struct SplitMemory: Equatable, Codable, Sendable {
+    private var splits: [String: [CGFloat]] = [:]
+
+    public init() {}
+
+    /// The splits last used on `layout`, in ascending order.
+    public func fractions(for layout: SplitLayout) -> [CGFloat]? {
+        guard let saved = splits[layout.key], saved.count == layout.splitCount else { return nil }
+        return saved.sorted()
+    }
+
+    /// Ignored when the splits cannot belong to `layout`: the wrong number of
+    /// them, or a desk with none to remember.
+    public mutating func remember(_ fractions: [CGFloat], for layout: SplitLayout) {
+        guard !fractions.isEmpty, fractions.count == layout.splitCount else { return }
+        splits[layout.key] = fractions
     }
 }
 

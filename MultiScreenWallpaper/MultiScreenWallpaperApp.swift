@@ -89,7 +89,7 @@ struct MultiScreenWallpaperApp: App {
                 } else {
                     Divider()
                     ForEach(manager.presets) { preset in
-                        Button(preset.isAvailable ? preset.name : "\(preset.name) (missing)") {
+                        Button(manager.isAvailable(preset) ? preset.name : "\(preset.name) (missing)") {
                             manager.loadPreset(preset)
                         }
                         .disabled(manager.isBusy)

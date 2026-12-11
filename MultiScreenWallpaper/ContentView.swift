@@ -15,6 +15,7 @@ struct ContentView: View {
     @State private var showFilePicker = false
     @State private var showSavePreset = false
     @State private var presetName = ""
+    @State private var presetToReplace: WallpaperPreset?
     @State private var zoomKeyMonitor: Any?
 
     var body: some View {
@@ -248,6 +249,7 @@ struct ContentView: View {
     private func beginSavingPreset() {
         guard manager.sourceImage != nil else { return }
         presetName = manager.suggestedPresetName
+        presetToReplace = nil
         showSavePreset = true
     }
 
@@ -255,7 +257,7 @@ struct ContentView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Save Preset")
                 .font(.headline)
-            Text("Stores the current image, split positions, zoom and position. Saving over an existing name replaces it.")
+            Text("Stores the current image, split positions, zoom and position. Saving over an existing name replaces that preset.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -276,9 +278,26 @@ struct ContentView: View {
             }
         }
         .padding(20)
+        .alert("Replace “\(presetToReplace?.name ?? "")”?",
+               isPresented: Binding(get: { presetToReplace != nil },
+                                    set: { if !$0 { presetToReplace = nil } })) {
+            Button("Replace", role: .destructive) { savePreset() }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("A preset with this name already exists. Replacing it discards its image, splits and framing.")
+        }
     }
 
+    /// Updating the preset being edited needs no question; replacing another does.
     private func commitPreset() {
+        if let existing = manager.presetOverwritten(bySavingAs: presetName) {
+            presetToReplace = existing
+        } else {
+            savePreset()
+        }
+    }
+
+    private func savePreset() {
         manager.savePreset(named: presetName)
         showSavePreset = false
     }

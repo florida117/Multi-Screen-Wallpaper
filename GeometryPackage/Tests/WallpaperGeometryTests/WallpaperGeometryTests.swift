@@ -563,4 +563,54 @@ final class WallpaperGeometryTests: XCTestCase {
         XCTAssertEqual(crops[2].minX, crops[1].maxX, accuracy: 1e-6)
         XCTAssertEqual(crops[1].minY, 375, accuracy: 1e-6)
     }
+
+    // MARK: SplitLayout / SplitMemory
+
+    private func row(_ widths: [CGFloat]) -> SplitLayout {
+        var x: CGFloat = 0
+        let frames = widths.map { w -> CGRect in
+            defer { x += w }
+            return CGRect(x: x, y: 0, width: w, height: 1000)
+        }
+        return SplitLayout(arrangement: .row, axis: .horizontal, orderedFrames: frames)
+    }
+
+    func testSplitMemoryBringsBackSplitsAfterUndockingAndRedocking() {
+        let docked = row([1512, 2560, 2560]), undocked = row([1512])
+        var memory = SplitMemory()
+        memory.remember([0.2, 0.7], for: docked)
+        memory.remember([], for: undocked)   // a single display has no splits
+        XCTAssertEqual(memory.fractions(for: docked), [0.2, 0.7])
+        XCTAssertNil(memory.fractions(for: undocked))
+    }
+
+    func testSplitMemoryDistinguishesDesksWithTheSameNumberOfDisplays() {
+        var memory = SplitMemory()
+        memory.remember([0.69], for: row([3440, 1512]))
+        XCTAssertNil(memory.fractions(for: row([1512, 3440])), "swapped")
+        let column = SplitLayout(arrangement: .column, axis: .vertical,
+                                 orderedFrames: [CGRect(x: 0, y: 1512, width: 1000, height: 3440),
+                                                 CGRect(x: 0, y: 0, width: 1000, height: 1512)])
+        XCTAssertNil(memory.fractions(for: column), "same spans, stacked")
+    }
+
+    func testSplitMemoryIgnoresSplitsThatCannotBelongToTheDesk() {
+        var memory = SplitMemory()
+        memory.remember([0.3, 0.6], for: row([1000, 1000]))
+        XCTAssertNil(memory.fractions(for: row([1000, 1000])))
+
+        let grid = SplitLayout(arrangement: .grid, axis: .horizontal,
+                               orderedFrames: [CGRect(x: 0, y: 0, width: 10, height: 10),
+                                               CGRect(x: 10, y: 10, width: 10, height: 10)])
+        XCTAssertEqual(grid.splitCount, 0)
+        memory.remember([0.5], for: grid)
+        XCTAssertNil(memory.fractions(for: grid))
+    }
+
+    func testSplitMemorySurvivesEncoding() throws {
+        var memory = SplitMemory()
+        memory.remember([1.0 / 3.0], for: row([1000, 2000]))
+        let decoded = try JSONDecoder().decode(SplitMemory.self, from: JSONEncoder().encode(memory))
+        XCTAssertEqual(decoded, memory)
+    }
 }
