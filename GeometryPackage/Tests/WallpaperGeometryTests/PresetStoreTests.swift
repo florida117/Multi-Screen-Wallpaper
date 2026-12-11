@@ -62,4 +62,33 @@ final class PresetStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: backup), damaged)
         XCTAssertEqual(PresetStore.load(in: dir).presets.map(\.name), ["Fresh"])
     }
+
+    // MARK: Which desk a preset's splits are for
+
+    private func row(_ widths: [CGFloat]) -> SplitLayout {
+        SplitLayout(arrangement: .row, axis: .horizontal,
+                    orderedFrames: widths.map { CGRect(x: 0, y: 0, width: $0, height: 1000) })
+    }
+
+    func testPresetSplitsApplyOnlyToTheDeskTheyWereMadeFor() {
+        var preset = sample("Beach")
+        preset.splitLayout = row([1000, 2000, 1500])
+        XCTAssertEqual(preset.fractions(for: row([1000, 2000, 1500])), [0.3, 0.7])
+        XCTAssertNil(preset.fractions(for: row([2000, 1000, 1500])), "same count, different desk")
+        XCTAssertNil(preset.fractions(for: row([1000])))
+    }
+
+    /// Presets from 1.5 and earlier have no layout; they must still load, with
+    /// their splits matched by count as they always were.
+    func testPresetsSavedWithoutALayoutStillLoad() throws {
+        let old = """
+        [{"createdAt": 1000, "id": "6F9619FF-8B86-D011-B42D-00C04FC964FF", "imagePath": "/tmp/a.jpg",
+          "name": "Old", "offsetX": 0, "offsetY": 0, "splitFractions": [0.7, 0.3], "zoom": 1}]
+        """
+        try Data(old.utf8).write(to: presetsFile)
+        let preset = try XCTUnwrap(PresetStore.load(in: dir).presets.first)
+        XCTAssertNil(preset.splitLayout)
+        XCTAssertEqual(preset.fractions(for: row([1000, 2000, 1500])), [0.3, 0.7])
+        XCTAssertNil(preset.fractions(for: row([1000, 2000])))
+    }
 }

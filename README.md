@@ -39,8 +39,8 @@ See the [v1.5 release notes](../../releases/tag/v1.5) for the full list, or the 
 - **Follows your macOS display arrangement** — each display's slice is cropped to that screen's exact aspect ratio and positioned to match where the display physically sits in System Settings › Displays › Arrange. Mount one monitor higher than its neighbour and the image steps up with it, so a horizon crossing the bezel stays level. Displays that sit level with each other crop from the centre, exactly as before
 - **Live crop preview** — the canvas dims the margins each screen will trim, so what you see in the preview is exactly what lands on the wall
 - **Live display tracking** — connecting, disconnecting, or rotating a display updates the split lines, labels, and crop preview immediately
-- **Reapply on display change** — optionally re-apply the wallpaper automatically when displays are connected, disconnected, or rearranged (macOS drops spanned wallpapers on such changes). This works across relaunches while the app is running, and only re-applies the image that is currently set
-- **Session restore** — the last image, split positions, zoom and position are remembered across launches
+- **Reapply on display change** — optionally re-apply the wallpaper automatically when displays are connected, disconnected, or rearranged (macOS drops spanned wallpapers on such changes). This works across relaunches while the app is running, and re-applies what you last applied — never an image, preset, split or zoom you have not applied yet
+- **Session restore** — the last image, split positions, zoom and position are remembered across launches. Splits are remembered per desk, so undocking and docking again brings yours back
 - **Wide-gamut aware** — Display P3 sources are written at 16-bit to avoid banding
 - **Multi-display support** — works with any number of connected displays, including mixed resolutions and sizes
 - **Drag and drop** — drag an image directly onto the canvas, or use ⌘O to open
@@ -93,7 +93,7 @@ All image processing runs on a background thread to keep the UI responsive:
 
 Steps 2–4 are a single function, `WallpaperGeometry.displayCrops`, which the desk preview calls too, so the preview cannot disagree with the result.
 
-Each apply writes to its own folder, `Rendered/<timestamp>/<OriginalFilename>_Screen1.png` and so on, because the wallpaper agent caches by URL and can ignore a re-apply to a path it already shows. The five most recent sets are kept: `setDesktopImageURL` changes only the current Space, so other Spaces may still point at an earlier set.
+Each apply writes to its own folder, `Rendered/<timestamp>/<OriginalFilename>_Screen1.png` and so on, because the wallpaper agent caches by URL and can ignore a re-apply to a path it already shows. The five most recent sets are kept: `setDesktopImageURL` changes only the current Space, so other Spaces may still point at an earlier set. An automatic re-apply never removes a set, and uses an existing one again when it would render the same thing.
 
 ### Architecture
 

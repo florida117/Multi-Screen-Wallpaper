@@ -64,7 +64,7 @@ struct LibrarySidebar: View {
 
     private func card(for preset: WallpaperPreset) -> some View {
         let isActive = preset.id == manager.activePresetID
-        let isAvailable = preset.isAvailable
+        let isAvailable = manager.isAvailable(preset)
 
         return Button {
             manager.loadPreset(preset)
