@@ -341,6 +341,24 @@ public enum WallpaperGeometry {
 
     // MARK: - Whole-arrangement crops
 
+    /// The part of `extent` that a row or column's split lines divide.
+    ///
+    /// An image longer than the desk along the split axis has more in it than the
+    /// displays can show. The excess comes off the two outer ends here, before
+    /// splitting: left to `arrangedCrop`, each slice would lose its share from both
+    /// sides, and the image would skip a strip at every seam. An image that is not
+    /// longer than the desk is returned whole, as is any grid (see `gridCell`).
+    public static func splitRegion(in extent: CGRect, unionBox u: CGRect,
+                                   arrangement: DisplayArrangement) -> CGRect {
+        guard extent.width > 0, extent.height > 0, u.width > 0, u.height > 0 else { return extent }
+        let deskAspect = u.width / u.height, aspect = extent.width / extent.height
+        switch arrangement {
+        case .row:    return aspect > deskAspect ? centerCrop(extent, toAspect: deskAspect) : extent
+        case .column: return aspect < deskAspect ? centerCrop(extent, toAspect: deskAspect) : extent
+        case .grid:   return extent
+        }
+    }
+
     /// The splits an apply actually uses: none for a grid, the user's when they
     /// fit the displays, and the proportional defaults when the count is wrong
     /// (a display was connected or removed since they were set).
@@ -357,8 +375,9 @@ public enum WallpaperGeometry {
     /// the one place the renderer and the desk preview both take their crops
     /// from, so the preview shows exactly what an apply will set.
     ///
-    /// Zoom and pan pick the visible region; splits (or, for a grid, physical
-    /// position) divide it; each piece is then trimmed to `aspects[i]`
+    /// Zoom and pan pick the visible region, whose excess over the desk's length
+    /// is trimmed by `splitRegion`; splits (or, for a grid, physical position)
+    /// divide what is left; each piece is then trimmed to `aspects[i]`
     /// (width / height) and positioned by the arrangement, as `arrangedCrop`
     /// describes. Returns an empty array if `aspects` does not match the frames.
     public static func displayCrops(in imageExtent: CGRect, zoom: CGFloat, offset: CGSize,
@@ -368,12 +387,13 @@ public enum WallpaperGeometry {
         guard !orderedFrames.isEmpty, aspects.count == orderedFrames.count else { return [] }
         let ext = visibleExtent(imageExtent, zoom: zoom, offset: offset)
         let union = unionBox(orderedFrames)
+        let region = splitRegion(in: ext, unionBox: union, arrangement: arrangement)
         let cuts: [CGFloat] = [0] + effectiveFractions(fractions, orderedFrames: orderedFrames,
                                                        arrangement: arrangement, axis: axis) + [1]
         return orderedFrames.indices.map { i in
             let slice = arrangement == .grid
                 ? gridCell(in: ext, screenFrame: orderedFrames[i], unionBox: union)
-                : sliceRect(in: ext, axis: axis, cuts: cuts, index: i)
+                : sliceRect(in: region, axis: axis, cuts: cuts, index: i)
             return arrangedCrop(slice, toAspect: aspects[i], frame: orderedFrames[i],
                                 union: union, arrangement: arrangement)
         }

@@ -12,7 +12,7 @@ struct MultiScreenWallpaperApp: App {
     /// Nothing to zoom, pan or save a preset from until an image is open.
     private var noImage: Bool { manager.sourceImage == nil }
 
-    /// One nudge moves the view by this fraction of the visible area.
+    /// One nudge moves the image by this fraction of the visible area.
     private let panStep: CGFloat = 0.05
 
     var body: some Scene {
@@ -60,14 +60,16 @@ struct MultiScreenWallpaperApp: App {
                     .keyboardShortcut("0", modifiers: .command)
                     .disabled(noImage || !manager.isFramed)
 
+                // Panning moves the visible window, so the image itself goes the
+                // other way, as when it is dragged on the canvas.
                 Menu("Move Image") {
-                    Button("Left")  { manager.nudgePan(dx: -panStep, dy: 0) }
+                    Button("Left")  { manager.nudgePan(dx:  panStep, dy: 0) }
                         .keyboardShortcut(.leftArrow, modifiers: .option)
-                    Button("Right") { manager.nudgePan(dx:  panStep, dy: 0) }
+                    Button("Right") { manager.nudgePan(dx: -panStep, dy: 0) }
                         .keyboardShortcut(.rightArrow, modifiers: .option)
-                    Button("Up")    { manager.nudgePan(dx: 0, dy:  panStep) }
+                    Button("Up")    { manager.nudgePan(dx: 0, dy: -panStep) }
                         .keyboardShortcut(.upArrow, modifiers: .option)
-                    Button("Down")  { manager.nudgePan(dx: 0, dy: -panStep) }
+                    Button("Down")  { manager.nudgePan(dx: 0, dy:  panStep) }
                         .keyboardShortcut(.downArrow, modifiers: .option)
                 }
                 .disabled(noImage || !manager.canPan)

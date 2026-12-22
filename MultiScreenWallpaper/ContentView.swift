@@ -16,7 +16,7 @@ struct ContentView: View {
     @State private var showSavePreset = false
     @State private var presetName = ""
     @State private var presetToReplace: WallpaperPreset?
-    @State private var zoomKeyMonitor: Any?
+    @State private var keyMonitor: Any?
 
     var body: some View {
         HStack(spacing: 0) {
@@ -32,10 +32,10 @@ struct ContentView: View {
             }
         }
         .navigationSubtitle(displaySummary)
-        .onAppear(perform: installZoomInAlias)
+        .onAppear(perform: installKeyMonitor)
         .onDisappear {
-            if let monitor = zoomKeyMonitor { NSEvent.removeMonitor(monitor) }
-            zoomKeyMonitor = nil
+            if let monitor = keyMonitor { NSEvent.removeMonitor(monitor) }
+            keyMonitor = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: .openImageRequested)) { _ in
             showFilePicker = true
@@ -62,13 +62,25 @@ struct ContentView: View {
         manager.sourceImage != nil && manager.layout.arrangement != .grid && !manager.isLoading
     }
 
+    /// Two adjustments to how the menu shortcuts see the keyboard.
+    ///
+    /// The Move Image items use ⌥ with the arrows, and a menu gets a key before
+    /// the focused view does. In a text field those keys move by word, so while
+    /// one is being edited, or a sheet is up, they go straight to the window.
+    ///
     /// The Zoom In menu item shows ⌘+, but AppKit matches it only with Shift
     /// held, since + is Shift-= on most layouts. Accept a plain ⌘= too, as
     /// other Mac apps do, so zooming in does not need a different chord from
     /// zooming out.
-    private func installZoomInAlias() {
-        guard zoomKeyMonitor == nil else { return }
-        zoomKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [manager] event in
+    private func installKeyMonitor() {
+        guard keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [manager] event in
+            if (123...126).contains(event.keyCode),   // the arrow keys
+               event.modifierFlags.intersection([.command, .option, .control, .shift]) == .option,
+               let window = event.window, window.isSheet || window.firstResponder is NSText {
+                window.sendEvent(event)
+                return nil
+            }
             guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
                   event.charactersIgnoringModifiers == "=",
                   manager.sourceImage != nil,

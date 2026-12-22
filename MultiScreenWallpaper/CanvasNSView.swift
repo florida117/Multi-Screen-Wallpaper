@@ -140,7 +140,7 @@ final class CanvasNSView: NSView {
 
         switch manager?.layout.arrangement ?? .row {
         case .row, .column:
-            drawSplitLines(in: drawRect)
+            drawSplitLines(in: splitRect(in: drawRect))
         case .grid:
             drawGridOutlines(sections)
         }
@@ -298,8 +298,9 @@ final class CanvasNSView: NSView {
         switch mgr.layout.arrangement {
         case .row, .column:
             let cuts: [CGFloat] = [0] + mgr.splitFractions + [1]
+            let region = splitRect(in: drawRect)
             return (0..<cuts.count - 1).map { i in
-                Section(rect: WallpaperGeometry.sliceRect(in: drawRect, axis: mgr.layout.axis, cuts: cuts, index: i),
+                Section(rect: WallpaperGeometry.sliceRect(in: region, axis: mgr.layout.axis, cuts: cuts, index: i),
                         aspect: aspect(i), name: sectionName(i), frame: mgr.frame(forSlot: i))
             }
         case .grid:
@@ -312,6 +313,14 @@ final class CanvasNSView: NSView {
         }
     }
 
+    /// The part of the drawn image the split lines divide: all of it, unless the
+    /// image is longer than the desk and loses its outer ends.
+    private func splitRect(in drawRect: NSRect) -> NSRect {
+        guard let mgr = manager else { return drawRect }
+        return WallpaperGeometry.splitRegion(in: drawRect, unionBox: mgr.unionBox,
+                                             arrangement: mgr.layout.arrangement)
+    }
+
     /// The part of `rect` this section actually keeps, positioned by the physical
     /// arrangement — the same call the renderer makes, so preview and output agree.
     private func arrangedCrop(_ rect: NSRect, for s: Section) -> NSRect {
@@ -320,7 +329,7 @@ final class CanvasNSView: NSView {
                                        arrangement: manager?.layout.arrangement ?? .row)
     }
 
-    /// Dim the parts of each section that will be cropped away, so the preview
+    /// Dim everything no display will show, so the preview
     /// shows exactly what lands on each display (the same WallpaperGeometry.arrangedCrop
     /// the renderer uses).
     private func drawCropDimming(_ sections: [Section], in drawRect: NSRect) {
@@ -328,29 +337,17 @@ final class CanvasNSView: NSView {
         // increased contrast the trimmed area needs to be unmistakably excluded.
         let alpha: CGFloat = Accessibility.prefersOpaqueOverlays ? 0.85 : 0.55
         NSColor.black.withAlphaComponent(alpha).setFill()
-        if manager?.layout.arrangement == .grid {
-            // Grid cells need not cover the image (gaps in an L-shaped desk, or
-            // the excess trimmed to the desk's aspect), so dim everything outside
-            // the crops rather than only the trim inside each cell.
-            let path = NSBezierPath(rect: drawRect)
-            for s in sections { path.appendRect(arrangedCrop(s.rect, for: s)) }
-            path.windingRule = .evenOdd
-            path.fill()
-            return
-        }
-        for s in sections {
-            let band = s.rect
-            let kept = arrangedCrop(band, for: s)
-            if kept.width < band.width - 0.5 {
-                NSRect(x: band.minX, y: band.minY, width: kept.minX - band.minX, height: band.height).fill()
-                NSRect(x: kept.maxX, y: band.minY, width: band.maxX - kept.maxX, height: band.height).fill()
-            } else if kept.height < band.height - 0.5 {
-                NSRect(x: band.minX, y: band.minY, width: band.width, height: kept.minY - band.minY).fill()
-                NSRect(x: band.minX, y: kept.maxY, width: band.width, height: band.maxY - kept.maxY).fill()
-            }
-        }
+        // The sections need not cover the image (its outer ends when it is longer
+        // than the desk, gaps in an L-shaped one), so dim everything outside the
+        // crops rather than only the trim inside each section.
+        let path = NSBezierPath(rect: drawRect)
+        for s in sections { path.appendRect(arrangedCrop(s.rect, for: s)) }
+        path.windingRule = .evenOdd
+        path.fill()
     }
 
+    /// `drawRect` here and in the hit-testing helpers is the split region, which
+    /// is what the fractions are measured across.
     private func drawSplitLines(in drawRect: NSRect) {
         guard let mgr = manager else { return }
         let axis = mgr.layout.axis
@@ -489,8 +486,9 @@ final class CanvasNSView: NSView {
         // A split handle takes priority; grids have none to hit. The nearest one
         // wins, since splits at the minimum gap can both be within reach.
         if mgr.layout.arrangement != .grid {
+            let region = splitRect(in: drawRect)
             let distances = mgr.splitFractions.map {
-                abs(perpendicularDistance(of: pt, fraction: $0, axis: mgr.layout.axis, in: drawRect))
+                abs(perpendicularDistance(of: pt, fraction: $0, axis: mgr.layout.axis, in: region))
             }
             if let nearest = distances.indices.min(by: { distances[$0] < distances[$1] }),
                distances[nearest] < hitThreshold {
@@ -513,7 +511,7 @@ final class CanvasNSView: NSView {
         let pt = convert(event.locationInWindow, from: nil)
 
         if let idx = draggingIndex {
-            setFraction(index: idx, to: fractionValue(of: pt, axis: mgr.layout.axis, in: drawRect))
+            setFraction(index: idx, to: fractionValue(of: pt, axis: mgr.layout.axis, in: splitRect(in: drawRect)))
             return
         }
 
@@ -799,7 +797,8 @@ final class CanvasNSView: NSView {
 
     /// Screen-space frame of split handle `index`, for its accessibility element.
     func accessibilityHandleFrame(index: Int) -> NSRect {
-        guard let mgr = manager, index < mgr.splitFractions.count, let drawRect = imageDrawRect(),
+        guard let mgr = manager, index < mgr.splitFractions.count,
+              let drawRect = imageDrawRect().map(splitRect(in:)),
               let window = window else { return .zero }
         let f = mgr.splitFractions[index]
         let center: NSPoint = mgr.layout.axis == .horizontal

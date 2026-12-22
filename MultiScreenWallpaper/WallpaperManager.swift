@@ -20,6 +20,11 @@ struct AppliedWallpaper: Codable, Equatable {
     let zoom: CGFloat
     let offset: CGSize
     let splits: SplitMemory
+    /// The image as it was when rendered, so a re-apply can still recognise its
+    /// finished files once the image itself has been deleted or its drive ejected.
+    /// Nil until rendered, and in what 1.5 and earlier saved.
+    var imageExtent: CGRect?
+    var imageModified: Date?
 }
 
 /// One display as the last configuration change left it, to tell a real change
@@ -214,16 +219,12 @@ final class WallpaperManager: ObservableObject {
                 self.activePresetID = preset?.id
                 self.sourceURL = url
                 UserDefaults.standard.set(url.path, forKey: Keys.lastImagePath)
-                // The previous image's splits mean nothing on this one.
-                self.splitMemory = SplitMemory()
+                // The previous image's splits mean nothing on this one. A preset
+                // brings its own, for this desk and any other it was used on.
+                self.splitMemory = preset?.knownSplits ?? SplitMemory()
 
                 if let preset {
                     self.applyFraming(zoom: preset.zoom, offset: preset.offset)
-                    // Splits made for a different desk cannot be honoured on this
-                    // one, but are remembered in case that desk comes back.
-                    if let made = preset.splitLayout {
-                        self.splitMemory.remember(preset.splitFractions, for: made)
-                    }
                     self.splitFractions = preset.fractions(for: self.currentSplitLayout)
                         ?? self.defaultFractionsForCurrentLayout()
                     self.setStatus("Loaded preset “\(preset.name)”.", error: false)
@@ -265,7 +266,7 @@ final class WallpaperManager: ObservableObject {
         let count = orderedScreens.count
 
         let url = URL(fileURLWithPath: wallpaper.imagePath)
-        let base = url.deletingPathExtension().lastPathComponent
+        let base = Self.outputBaseName(for: url)
         // Snapshot each screen's geometry here on the main thread. NSScreen is
         // AppKit, and reading it live from the render queue could mix a mid-render
         // reconfiguration's frames with the layout captured above. A
@@ -290,20 +291,29 @@ final class WallpaperManager: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async {
             var applyDir: URL?
             do {
-                guard let ci = CIImage(contentsOf: url,
-                                       options: [.applyOrientationProperty: true])
-                else { throw WallpaperError.renderFailed }
+                let ci = CIImage(contentsOf: url, options: [.applyOrientationProperty: true])
+                let rendered = ci.map {
+                    AppliedWallpaper(imagePath: wallpaper.imagePath, zoom: wallpaper.zoom,
+                                     offset: wallpaper.offset, splits: wallpaper.splits,
+                                     imageExtent: $0.extent, imageModified: Self.modificationDate(of: url))
+                } ?? wallpaper
+                // Without the image only finished files can be used, which a
+                // re-apply looks for below.
+                let unreadable = FileManager.default.fileExists(atPath: url.path)
+                    ? WallpaperError.renderFailed : .imageMissing(url.lastPathComponent)
+                guard let extent = rendered.imageExtent, ci != nil || automatic else { throw unreadable }
 
                 // The same crops the desk preview shows, from the same function.
                 let crops = WallpaperGeometry.displayCrops(
-                    in: ci.extent, zoom: wallpaper.zoom, offset: wallpaper.offset,
+                    in: extent, zoom: wallpaper.zoom, offset: wallpaper.offset,
                     arrangement: layout.arrangement, axis: layout.axis,
                     fractions: fractions, orderedFrames: frames,
                     aspects: pixelSizes.map { $0.width / $0.height })
                 guard crops.count == count else { throw WallpaperError.renderFailed }
 
                 let names = (1...count).map { "\(base)_Screen\($0).png" }
-                let manifest = try Self.renderManifest(image: url, crops: crops, pixelSizes: pixelSizes)
+                let manifest = try Self.renderManifest(image: url, modified: rendered.imageModified,
+                                                       crops: crops, pixelSizes: pixelSizes)
 
                 // A re-apply that comes out the same as an earlier render uses its
                 // files again. Docking and waking would otherwise add a folder each
@@ -312,6 +322,7 @@ final class WallpaperManager: ObservableObject {
                 if automatic, let existing = Self.existingRender(matching: manifest, names: names) {
                     dir = existing
                 } else {
+                    guard let ci else { throw unreadable }
                     dir = try Self.makeApplyDirectory()
                     applyDir = dir
                     for (i, name) in names.enumerated() {
@@ -325,23 +336,35 @@ final class WallpaperManager: ObservableObject {
 
                 DispatchQueue.main.async {
                     defer { self.finishApply() }
-                    do {
-                        let ws = NSWorkspace.shared
-                        let current = NSScreen.screens
-                        for (id, wURL) in zip(displayIDs, renderedURLs) {
-                            guard let id, let screen = current.first(where: { Self.displayID(of: $0) == id })
-                            else { continue }
-                            let fresh = Self.freshURL(for: wURL, showing: ws.desktopImageURL(for: screen))
+                    let ws = NSWorkspace.shared
+                    let current = NSScreen.screens
+                    var anySet = false
+                    var failures: [(display: String, error: Error)] = []
+                    for (id, wURL) in zip(displayIDs, renderedURLs) {
+                        guard let id, let screen = current.first(where: { Self.displayID(of: $0) == id })
+                        else { continue }
+                        let fresh = Self.freshURL(for: wURL, showing: ws.desktopImageURL(for: screen))
+                        // One display refusing must not cost the others theirs.
+                        do {
                             try ws.setDesktopImageURL(fresh, for: screen, options: self.wallpaperOpts)
+                            anySet = true
+                        } catch {
+                            failures.append((screen.localizedName, error))
                         }
+                    }
+                    if anySet || failures.isEmpty {
                         // The wallpaper is up, whatever happens to the old files.
-                        if self.applied != wallpaper { self.applied = wallpaper }
+                        if self.applied != rendered { self.applied = rendered }
                         // A re-apply never prunes: the user did not ask for it, so it
                         // must not cost another Space its wallpaper.
                         if !automatic { Self.pruneRenderedWallpapers(keeping: dir) }
+                    }
+                    if let first = failures.first {
+                        let names = failures.map(\.display).joined(separator: ", ")
+                        self.setStatus("Could not set the wallpaper on \(names): \(first.error.localizedDescription)",
+                                       error: true)
+                    } else {
                         self.setStatus("Applied to \(count) display\(count == 1 ? "" : "s").", error: false)
-                    } catch {
-                        self.setStatus(error.localizedDescription, error: true)
                     }
                 }
             } catch {
@@ -467,15 +490,17 @@ final class WallpaperManager: ObservableObject {
         }
         let finalName = finalPresetName(name)
 
-        let preset = WallpaperPreset(name: finalName,
+        var preset = WallpaperPreset(name: finalName,
                                      imagePath: url.path,
                                      splitFractions: splitFractions,
                                      splitLayout: currentSplitLayout,
+                                     splitMemory: splitMemory,
                                      zoom: zoom,
                                      offset: offset)
         // Saving under an existing name replaces it, so re-saving after a tweak
         // updates the preset instead of silently accumulating duplicates.
         if let idx = indexOfPreset(named: finalName) {
+            if presets[idx].id == activePresetID { preset.carryOverSplits(from: presets[idx]) }
             presets[idx] = preset
         } else {
             presets.append(preset)
@@ -566,7 +591,9 @@ final class WallpaperManager: ObservableObject {
         }
         // macOS drops a spanned wallpaper when displays change. The Dock moving and
         // the like post this notification too, and leave the wallpaper alone.
-        if autoReapply, applied != nil, previous.displays != displayStates {
+        // An apply still running counts too: it may be the first, and it is
+        // rendering for the displays as they were.
+        if autoReapply, applied != nil || isProcessing, previous.displays != displayStates {
             scheduleReapply()
         }
     }
@@ -580,6 +607,11 @@ final class WallpaperManager: ObservableObject {
             try? await Task.sleep(nanoseconds: 750_000_000)
             guard !Task.isCancelled, let self else { return }
             self.pendingReapply = nil
+            // Wait for a running apply, which may be about to change `applied`.
+            guard !self.isProcessing else {
+                self.reapplyQueuedWhileBusy = true
+                return
+            }
             guard self.autoReapply, let applied = self.applied else { return }
             self.render(applied, automatic: true)
         }
@@ -732,6 +764,9 @@ final class WallpaperManager: ObservableObject {
     private func applyFraming(zoom newZoom: CGFloat, offset newOffset: CGSize) {
         zoom = min(max(newZoom, Self.minZoom), Self.maxZoom)
         offset = WallpaperGeometry.clampOffset(newOffset, zoom: zoom)
+        // The observers save only a change, but what is stored may still be the
+        // previous image's framing if its restore never landed.
+        persistFraming()
     }
 
     private func restoreLastSession() {
@@ -853,12 +888,24 @@ final class WallpaperManager: ObservableObject {
         return dir
     }
 
+    /// The source's file name, shortened if need be to leave room for what is
+    /// added to it: a file name can be at most 255 bytes long.
+    nonisolated static func outputBaseName(for image: URL) -> String {
+        var name = image.deletingPathExtension().lastPathComponent
+        while name.utf8.count > 200 { name.removeLast() }
+        return name
+    }
+
+    nonisolated private static func modificationDate(of url: URL) -> Date? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+    }
+
     /// Names the file in an apply folder that records what was rendered there.
     nonisolated private static let manifestName = "render.json"
 
     /// Identifies a render's output: the same manifest means the same pixels. The
     /// crops already account for the zoom, pan, splits and arrangement.
-    nonisolated private static func renderManifest(image: URL, crops: [CGRect],
+    nonisolated private static func renderManifest(image: URL, modified: Date?, crops: [CGRect],
                                                    pixelSizes: [CGSize]) throws -> Data {
         struct Manifest: Encodable {
             let imagePath: String
@@ -866,11 +913,10 @@ final class WallpaperManager: ObservableObject {
             let crops: [CGRect]
             let pixelSizes: [CGSize]
         }
-        let attributes = try? FileManager.default.attributesOfItem(atPath: image.path)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]   // compared byte for byte
         return try encoder.encode(Manifest(imagePath: image.path,
-                                           imageModified: attributes?[.modificationDate] as? Date,
+                                           imageModified: modified,
                                            crops: crops, pixelSizes: pixelSizes))
     }
 
@@ -949,6 +995,12 @@ final class WallpaperManager: ObservableObject {
 
     enum WallpaperError: LocalizedError {
         case renderFailed
-        var errorDescription: String? { "Failed to render image slice." }
+        case imageMissing(String)
+        var errorDescription: String? {
+            switch self {
+            case .renderFailed:           return "Failed to render image slice."
+            case .imageMissing(let name): return "“\(name)” could not be found. Reconnect its drive or open the image again."
+            }
+        }
     }
 }

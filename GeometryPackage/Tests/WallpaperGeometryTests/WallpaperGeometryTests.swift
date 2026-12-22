@@ -564,6 +564,63 @@ final class WallpaperGeometryTests: XCTestCase {
         XCTAssertEqual(crops[1].minY, 375, accuracy: 1e-6)
     }
 
+    // MARK: images longer than the desk
+
+    /// Crops with the default splits, in span order, with their frames.
+    private func defaultCrops(image: CGSize, frames: [CGRect]) -> [(crop: CGRect, frame: CGRect)] {
+        let layout = WallpaperGeometry.analyzeLayout(frames: frames)
+        let ordered = layout.order.map { frames[$0] }
+        let crops = WallpaperGeometry.displayCrops(
+            in: CGRect(origin: .zero, size: image), zoom: 1, offset: .zero,
+            arrangement: layout.arrangement, axis: layout.axis, fractions: [],
+            orderedFrames: ordered, aspects: ordered.map { $0.width / $0.height })
+        return Array(zip(crops, ordered)).map { (crop: $0.0, frame: $0.1) }
+    }
+
+    func testWidePanoramaLosesItsEndsNotAStripAtTheSeam() {
+        let result = defaultCrops(image: CGSize(width: 12000, height: 2000),
+                                  frames: [CGRect(x: 0, y: 0, width: 2560, height: 1440),
+                                           CGRect(x: 2560, y: 0, width: 2560, height: 1440)])
+        XCTAssertEqual(result[0].crop.maxX, 6000, accuracy: 1e-6)
+        XCTAssertEqual(result[1].crop.minX, 6000, accuracy: 1e-6)
+        XCTAssertEqual(result[0].crop.minX, 12000 - result[1].crop.maxX, accuracy: 1e-6)
+        XCTAssertEqual(result[0].crop.height, 2000, accuracy: 1e-6)
+    }
+
+    func testWidePanoramaKeepsOneMappingAcrossMixedDisplays() {
+        // Two Studio Displays with a shorter laptop sitting lower beside them.
+        let result = defaultCrops(image: CGSize(width: 12000, height: 2000),
+                                  frames: [CGRect(x: 0, y: 0, width: 2048, height: 1152),
+                                           CGRect(x: 2048, y: 0, width: 2048, height: 1152),
+                                           CGRect(x: -1512, y: -288, width: 1512, height: 982)])
+        let rate = result[0].crop.width / result[0].frame.width
+        for (crop, frame) in result {
+            XCTAssertEqual(crop.width / frame.width, rate, accuracy: 1e-6)
+            // Where the desk's origin lands in the image, worked out from each display.
+            XCTAssertEqual(crop.minX - frame.minX * rate, result[0].crop.minX - result[0].frame.minX * rate, accuracy: 1e-6)
+            XCTAssertEqual(crop.minY - frame.minY * rate, result[0].crop.minY - result[0].frame.minY * rate, accuracy: 1e-6)
+        }
+    }
+
+    func testTallImageOnAColumnLosesItsEndsNotAStripAtTheSeam() {
+        let result = defaultCrops(image: CGSize(width: 1000, height: 6000),
+                                  frames: [CGRect(x: 0, y: 1080, width: 1920, height: 1080),
+                                           CGRect(x: 0, y: 0, width: 1920, height: 1080)])
+        XCTAssertEqual(result[0].crop.minY, 3000, accuracy: 1e-6)
+        XCTAssertEqual(result[1].crop.maxY, 3000, accuracy: 1e-6)
+    }
+
+    func testSplitRegionIsTheWholeImageUnlessItIsLongerThanTheDesk() {
+        let desk = CGRect(x: 0, y: 0, width: 4000, height: 1000)
+        let square = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+        let wide = CGRect(x: 0, y: 0, width: 6000, height: 1000)
+        XCTAssertEqual(WallpaperGeometry.splitRegion(in: square, unionBox: desk, arrangement: .row), square)
+        XCTAssertEqual(WallpaperGeometry.splitRegion(in: wide, unionBox: desk, arrangement: .row),
+                       CGRect(x: 1000, y: 0, width: 4000, height: 1000))
+        XCTAssertEqual(WallpaperGeometry.splitRegion(in: wide, unionBox: desk, arrangement: .grid), wide)
+        XCTAssertEqual(WallpaperGeometry.splitRegion(in: wide, unionBox: .zero, arrangement: .row), wide)
+    }
+
     // MARK: SplitLayout / SplitMemory
 
     private func row(_ widths: [CGFloat]) -> SplitLayout {

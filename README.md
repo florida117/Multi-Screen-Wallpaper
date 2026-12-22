@@ -33,7 +33,7 @@ See the [v1.5 release notes](../../releases/tag/v1.5) for the full list, or the 
 - **Desk preview** — see each display where it physically sits, showing exactly what an apply will put on it
 - **Draggable split lines** — adjust exactly where the image is divided between screens with N−1 interactive split lines for N displays; they start out proportional to each display's size, so a wide screen beside a narrow one gets a correspondingly wider slice and the image stays continuous across the seam
 - **Zoom and reposition** — zoom into the image and drag it to choose exactly which part gets spanned, instead of always taking the centre. Pinch or use ⌘+ / ⌘− and ⌘0, drag the image or nudge it with ⌥ arrows. Panning is bounded so every display always shows real image, never blank margin
-- **Presets** — save an image together with its split positions, zoom and position, and reload it later from the sidebar or the Presets menu (⌘S to save)
+- **Presets** — save an image together with its split positions, zoom and position, and reload it later from the sidebar or the Presets menu (⌘S to save). A preset keeps separate splits for each desk it is used on
 - **Keyboard & VoiceOver control** — every action has a menu command and shortcut; split lines are exposed to VoiceOver as adjustable sliders and each display's slice as a described section, so grid layouts are navigable too
 - **Accessibility preferences** — Increase Contrast, Reduce Transparency and the system text size all change how the canvas draws; status changes and display reconfigurations are announced to VoiceOver
 - **Follows your macOS display arrangement** — each display's slice is cropped to that screen's exact aspect ratio and positioned to match where the display physically sits in System Settings › Displays › Arrange. Mount one monitor higher than its neighbour and the image steps up with it, so a horizon crossing the bezel stays level. Displays that sit level with each other crop from the centre, exactly as before
@@ -85,7 +85,7 @@ All image processing runs on a background thread to keep the UI responsive:
 
 1. The source image is loaded via `CIImage` with EXIF orientation applied — the on-screen preview uses the same pipeline, so it matches the applied result exactly
 2. The connected displays are classified as a **row**, **column**, or **grid** (`WallpaperGeometry.analyzeLayout`). Rows and columns divide the image by the split lines; grids map each display to the image region matching its physical position
-3. Zoom and pan pick the visible part of the image, which is then divided into one slice (or grid cell) per display
+3. Zoom and pan pick the visible part of the image. If that is longer than the whole desk, the excess is trimmed from its outer ends, never at a seam; what is left is divided into one slice (or grid cell) per display
 4. Each slice is cropped to that screen's exact pixel aspect ratio, positioned to match where the display sits in the arrangement (`WallpaperGeometry.arrangedCrop`), so a display mounted higher shows a higher band of the image. Displays that sit level crop from the centre
 5. The result is scaled to the screen's native pixel dimensions
 6. The processed image is written to a PNG in the app's Application Support directory (16-bit for wide-gamut sources, 8-bit otherwise)
@@ -93,7 +93,7 @@ All image processing runs on a background thread to keep the UI responsive:
 
 Steps 2–4 are a single function, `WallpaperGeometry.displayCrops`, which the desk preview calls too, so the preview cannot disagree with the result.
 
-Each apply writes to its own folder, `Rendered/<timestamp>/<OriginalFilename>_Screen1.png` and so on, because the wallpaper agent caches by URL and can ignore a re-apply to a path it already shows. The five most recent sets are kept: `setDesktopImageURL` changes only the current Space, so other Spaces may still point at an earlier set. An automatic re-apply never removes a set, and uses an existing one again when it would render the same thing.
+Each apply writes to its own folder, `Rendered/<timestamp>/<OriginalFilename>_Screen1.png` and so on (a very long name is shortened), because the wallpaper agent caches by URL and can ignore a re-apply to a path it already shows. The five most recent sets are kept: `setDesktopImageURL` changes only the current Space, so other Spaces may still point at an earlier set. An automatic re-apply never removes a set, and uses an existing one again when it would render the same thing, even if the original image has since been deleted.
 
 ### Architecture
 

@@ -16,6 +16,9 @@ struct WallpaperPreset: Codable, Identifiable, Equatable {
     /// The desk the splits were made for. Nil in presets saved before this was
     /// recorded, whose splits can only be matched by how many there are.
     var splitLayout: SplitLayout?
+    /// The image's splits on every desk it has been used with, so updating the
+    /// preset on one desk keeps the splits made on another. Nil in older presets.
+    var splitMemory: SplitMemory?
     var zoom: CGFloat
     /// Stored as components because CGSize is not Codable.
     var offsetX: CGFloat
@@ -23,12 +26,13 @@ struct WallpaperPreset: Codable, Identifiable, Equatable {
     var createdAt: Date
 
     init(id: UUID = UUID(), name: String, imagePath: String, splitFractions: [CGFloat],
-         splitLayout: SplitLayout? = nil, zoom: CGFloat, offset: CGSize, createdAt: Date = Date()) {
+         splitLayout: SplitLayout? = nil, splitMemory: SplitMemory? = nil, zoom: CGFloat, offset: CGSize, createdAt: Date = Date()) {
         self.id = id
         self.name = name
         self.imagePath = imagePath
         self.splitFractions = splitFractions
         self.splitLayout = splitLayout
+        self.splitMemory = splitMemory
         self.zoom = zoom
         self.offsetX = offset.width
         self.offsetY = offset.height
@@ -38,12 +42,30 @@ struct WallpaperPreset: Codable, Identifiable, Equatable {
     var imageURL: URL { URL(fileURLWithPath: imagePath) }
     var offset: CGSize { CGSize(width: offsetX, height: offsetY) }
 
+    /// Everything known about this preset's splits, by desk.
+    var knownSplits: SplitMemory {
+        var known = splitMemory ?? SplitMemory()
+        if let splitLayout { known.remember(splitFractions, for: splitLayout) }
+        return known
+    }
+
     /// The splits to use on `current`, or nil if this preset's were made for a
     /// different desk and the defaults should be used instead.
     func fractions(for current: SplitLayout) -> [CGFloat]? {
+        if let known = knownSplits.fractions(for: current) { return known }
         guard current.arrangement != .grid, splitFractions.count == current.splitCount else { return nil }
         if let splitLayout, splitLayout != current { return nil }
         return splitFractions.sorted()
+    }
+
+    /// Keep the splits of `old`, which this preset replaces as an update of it, if
+    /// they would otherwise be lost: ones from before the desk was recorded cannot
+    /// go in `splitMemory`, so they stay as they were, matched by count.
+    mutating func carryOverSplits(from old: WallpaperPreset) {
+        guard old.splitLayout == nil, !old.splitFractions.isEmpty, old.imagePath == imagePath,
+              old.splitFractions.count != splitFractions.count else { return }
+        splitFractions = old.splitFractions
+        splitLayout = nil
     }
 
     /// Named in the message shown when the image is missing, so the user knows
