@@ -307,7 +307,8 @@ final class CanvasNSView: NSView {
             let u = mgr.unionBox
             guard u.width > 0, u.height > 0 else { return [] }
             return slots.enumerated().map { (i, slot) in
-                Section(rect: WallpaperGeometry.gridCell(in: drawRect, screenFrame: slot.frame, unionBox: u),
+                Section(rect: WallpaperGeometry.gridCell(in: drawRect, screenFrame: slot.frame, unionBox: u,
+                                                         alignment: mgr.trimAlignment),
                         aspect: slot.aspect, name: sectionName(i), frame: slot.frame)
             }
         }
@@ -318,7 +319,8 @@ final class CanvasNSView: NSView {
     private func splitRect(in drawRect: NSRect) -> NSRect {
         guard let mgr = manager else { return drawRect }
         return WallpaperGeometry.splitRegion(in: drawRect, unionBox: mgr.unionBox,
-                                             arrangement: mgr.layout.arrangement)
+                                             arrangement: mgr.layout.arrangement,
+                                             alignment: mgr.trimAlignment)
     }
 
     /// The part of `rect` this section actually keeps, positioned by the physical
@@ -326,7 +328,8 @@ final class CanvasNSView: NSView {
     private func arrangedCrop(_ rect: NSRect, for s: Section) -> NSRect {
         WallpaperGeometry.arrangedCrop(rect, toAspect: s.aspect, frame: s.frame,
                                        union: manager?.unionBox ?? .zero,
-                                       arrangement: manager?.layout.arrangement ?? .row)
+                                       arrangement: manager?.layout.arrangement ?? .row,
+                                       alignment: manager?.trimAlignment ?? WallpaperGeometry.centred)
     }
 
     /// Dim everything no display will show, so the preview
@@ -497,8 +500,8 @@ final class CanvasNSView: NSView {
             }
         }
 
-        // Anywhere else drags the image itself — but only when zoomed in, since at
-        // fit there is nowhere to pan to and the drag would do nothing.
+        // Anywhere else drags the image itself, if any of it is off the displays;
+        // otherwise there is nowhere to pan to and the drag would do nothing.
         if draggingIndex == nil, mgr.canPan {
             panAnchor = pt
             NSCursor.closedHand.push()
@@ -517,9 +520,12 @@ final class CanvasNSView: NSView {
 
         guard let anchor = panAnchor, drawRect.width > 0, drawRect.height > 0 else { return }
         // Dragging the image to the right reveals what lies to its left, so the
-        // visible window travels opposite to the cursor.
-        mgr.pan(dx: -(pt.x - anchor.x) / drawRect.width,
-                dy: -(pt.y - anchor.y) / drawRect.height)
+        // visible window travels opposite to the cursor. At fit the image stays
+        // put on the canvas and only the lit area moves, so that is what the
+        // cursor takes hold of.
+        let direction: CGFloat = mgr.zoom > WallpaperManager.minZoom ? -1 : 1
+        mgr.pan(dx: direction * (pt.x - anchor.x) / drawRect.width,
+                dy: direction * (pt.y - anchor.y) / drawRect.height)
         panAnchor = pt
     }
 
@@ -546,8 +552,8 @@ final class CanvasNSView: NSView {
     }
 
     /// An open hand over the canvas signals that the image itself can be dragged.
-    /// Only offered when zoomed in, so it never promises an interaction that would
-    /// do nothing.
+    /// Only offered when there is somewhere to pan to, so it never promises an
+    /// interaction that would do nothing.
     override func resetCursorRects() {
         super.resetCursorRects()
         guard manager?.canPan == true else { return }

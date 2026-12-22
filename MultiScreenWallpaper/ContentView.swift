@@ -21,7 +21,7 @@ struct ContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             LibrarySidebar(manager: manager,
-                           openImage: { showFilePicker = true },
+                           openImage: beginOpeningImage,
                            savePreset: beginSavingPreset)
             Divider()
             VStack(spacing: 0) {
@@ -38,7 +38,7 @@ struct ContentView: View {
             keyMonitor = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: .openImageRequested)) { _ in
-            showFilePicker = true
+            beginOpeningImage()
         }
         .onReceive(NotificationCenter.default.publisher(for: .savePresetRequested)) { _ in
             beginSavingPreset()
@@ -56,6 +56,16 @@ struct ContentView: View {
                 manager.setStatus(error.localizedDescription, error: true)
             }
         }
+    }
+
+    /// ⌘O still works while a sheet is up, but the picker cannot open over one, and
+    /// SwiftUI then leaves its flag set, so it would never open again.
+    private func beginOpeningImage() {
+        guard !showSavePreset, !NSApp.windows.contains(where: { $0.attachedSheet != nil }) else {
+            NSSound.beep()
+            return
+        }
+        showFilePicker = true
     }
 
     private var canAdjustSplits: Bool {
@@ -159,9 +169,10 @@ struct ContentView: View {
         case .grid:
             return "Each display shows the region matching its position"
         case .row, .column:
-            return manager.canPan
+            guard manager.canPan else { return "Drag a split to rebalance · dimmed areas are trimmed" }
+            return manager.zoom > WallpaperManager.minZoom
                 ? "Drag a split to rebalance · drag the image to reposition"
-                : "Drag a split to rebalance · dimmed areas are trimmed"
+                : "Drag a split to rebalance · drag the lit area to reposition"
         }
     }
 

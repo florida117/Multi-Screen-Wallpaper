@@ -72,26 +72,50 @@ final class WallpaperManager: ObservableObject {
             guard zoom != oldValue else { return }
             // A smaller zoom leaves less room to pan, so the offset may no longer
             // be reachable; pulling it back in keeps the image covering every screen.
-            offset = WallpaperGeometry.clampOffset(offset, zoom: zoom)
+            offset = WallpaperGeometry.clampOffset(offset, to: panLimit)
             persistFraming()
         }
     }
 
     /// Pan, as a fraction of the full image measured from the centred position.
+    ///
+    /// How far it can go depends on the desk as well as the zoom, so a pan made
+    /// on another desk may be more than this one allows. It is kept as it is, for
+    /// when that desk is back; `effectiveOffset` is what applies here.
     @Published var offset: CGSize = .zero {
         didSet {
-            let limited = WallpaperGeometry.clampOffset(offset, zoom: zoom)
+            let limited = WallpaperGeometry.clampOffset(offset, to: CGSize(width: 0.5, height: 0.5))
             if limited != offset { offset = limited }   // does not re-run didSet
             guard offset != oldValue else { return }
             persistFraming()
         }
     }
 
-    /// True when there is any room to pan — at fit, the whole image is already shown.
-    var canPan: Bool { zoom > Self.minZoom }
+    /// How far the open image can be panned either way on this desk.
+    private var panLimit: CGSize {
+        guard let image = sourceImage else { return .zero }
+        return WallpaperGeometry.panLimit(for: image.size, zoom: zoom, unionBox: unionBox)
+    }
+
+    /// The pan in use, within what this desk allows.
+    private var effectiveOffset: CGSize { WallpaperGeometry.clampOffset(offset, to: panLimit) }
+
+    /// Which part of the visible image is kept where it has to be trimmed, for
+    /// the canvas; `displayCrops` works out the same for a render.
+    var trimAlignment: CGPoint {
+        guard let image = sourceImage else { return WallpaperGeometry.centred }
+        return WallpaperGeometry.trimAlignment(for: image.size, zoom: zoom, offset: offset, unionBox: unionBox)
+    }
+
+    /// Less than this much room to pan is a rounding error, not something to offer.
+    private static let leastPan: CGFloat = 0.001
+
+    /// True when there is any room to pan: the image is zoomed in, or is a
+    /// different shape from the desk and so has a part that is trimmed.
+    var canPan: Bool { max(panLimit.width, panLimit.height) > Self.leastPan }
 
     /// Whether the framing differs from "whole image, centred".
-    var isFramed: Bool { zoom != Self.minZoom || offset != .zero }
+    var isFramed: Bool { zoom != Self.minZoom || effectiveOffset != .zero }
 
     // MARK: Presets
 
@@ -134,6 +158,15 @@ final class WallpaperManager: ObservableObject {
     private var reapplyQueuedWhileBusy = false
     private var pendingReapply: Task<Void, Never>?
 
+    /// Whether `applied` has been seen on the wall since launch (or was just put
+    /// there). Until then a re-apply could replace a wallpaper chosen elsewhere
+    /// while the app was closed.
+    private var wallpaperIsUp = false
+    /// The displays seen showing it since the displays, Space or wallpaper last
+    /// changed. One that stops for no such reason was given another wallpaper.
+    private var displaysShowingIt: Set<CGDirectDisplayID> = []
+    private var missedChecks = 0
+
     private enum Keys {
         static let lastImagePath = "lastImagePath"
         static let splitMemory = "splitMemory"
@@ -171,11 +204,14 @@ final class WallpaperManager: ObservableObject {
             name: NSApplication.didBecomeActiveNotification, object: nil)
         refreshImageAvailability()
         restoreLastSession()
+        watchWallpaper()
     }
 
     deinit {
-        // A pending re-apply holds only a weak reference, so it ends on its own.
+        // A pending re-apply and the wallpaper timer hold only weak references, so
+        // they end on their own.
         NotificationCenter.default.removeObserver(self)
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
     }
 
     // MARK: - Public
@@ -291,38 +327,44 @@ final class WallpaperManager: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async {
             var applyDir: URL?
             do {
-                let ci = CIImage(contentsOf: url, options: [.applyOrientationProperty: true])
-                let rendered = ci.map {
-                    AppliedWallpaper(imagePath: wallpaper.imagePath, zoom: wallpaper.zoom,
-                                     offset: wallpaper.offset, splits: wallpaper.splits,
-                                     imageExtent: $0.extent, imageModified: Self.modificationDate(of: url))
-                } ?? wallpaper
-                // Without the image only finished files can be used, which a
-                // re-apply looks for below.
-                let unreadable = FileManager.default.fileExists(atPath: url.path)
-                    ? WallpaperError.renderFailed : .imageMissing(url.lastPathComponent)
-                guard let extent = rendered.imageExtent, ci != nil || automatic else { throw unreadable }
-
-                // The same crops the desk preview shows, from the same function.
-                let crops = WallpaperGeometry.displayCrops(
-                    in: extent, zoom: wallpaper.zoom, offset: wallpaper.offset,
-                    arrangement: layout.arrangement, axis: layout.axis,
-                    fractions: fractions, orderedFrames: frames,
-                    aspects: pixelSizes.map { $0.width / $0.height })
-                guard crops.count == count else { throw WallpaperError.renderFailed }
-
                 let names = (1...count).map { "\(base)_Screen\($0).png" }
-                let manifest = try Self.renderManifest(image: url, modified: rendered.imageModified,
-                                                       crops: crops, pixelSizes: pixelSizes)
+                func plan(extent: CGRect, modified: Date?) throws -> (crops: [CGRect], manifest: Data) {
+                    // The same crops the desk preview shows, from the same function.
+                    let crops = WallpaperGeometry.displayCrops(
+                        in: extent, zoom: wallpaper.zoom, offset: wallpaper.offset,
+                        arrangement: layout.arrangement, axis: layout.axis,
+                        fractions: fractions, orderedFrames: frames,
+                        aspects: pixelSizes.map { $0.width / $0.height })
+                    guard crops.count == count else { throw WallpaperError.renderFailed }
+                    return (crops, try Self.renderManifest(image: url, modified: modified,
+                                                           crops: crops, pixelSizes: pixelSizes))
+                }
 
                 // A re-apply that comes out the same as an earlier render uses its
                 // files again. Docking and waking would otherwise add a folder each
-                // time, until the ones other Spaces still show were pruned.
+                // time, until the ones other Spaces still show were pruned. The image
+                // itself is not consulted: it may be gone, or no longer be the
+                // picture that was applied.
+                let rendered: AppliedWallpaper
                 let dir: URL
-                if automatic, let existing = Self.existingRender(matching: manifest, names: names) {
+                if automatic, let extent = wallpaper.imageExtent,
+                   let existing = Self.existingRender(
+                    matching: try plan(extent: extent, modified: wallpaper.imageModified).manifest, names: names) {
+                    rendered = wallpaper
                     dir = existing
                 } else {
-                    guard let ci else { throw unreadable }
+                    guard let ci = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
+                        throw FileManager.default.fileExists(atPath: url.path)
+                            ? WallpaperError.renderFailed : .imageMissing(url.lastPathComponent)
+                    }
+                    let modified = Self.modificationDate(of: url)
+                    if automatic, let asApplied = wallpaper.imageModified, asApplied != modified {
+                        throw WallpaperError.imageChanged(url.lastPathComponent)
+                    }
+                    rendered = AppliedWallpaper(imagePath: wallpaper.imagePath, zoom: wallpaper.zoom,
+                                                offset: wallpaper.offset, splits: wallpaper.splits,
+                                                imageExtent: ci.extent, imageModified: modified)
+                    let (crops, manifest) = try plan(extent: ci.extent, modified: modified)
                     dir = try Self.makeApplyDirectory()
                     applyDir = dir
                     for (i, name) in names.enumerated() {
@@ -355,6 +397,8 @@ final class WallpaperManager: ObservableObject {
                     if anySet || failures.isEmpty {
                         // The wallpaper is up, whatever happens to the old files.
                         if self.applied != rendered { self.applied = rendered }
+                        self.wallpaperIsUp = true
+                        self.forgetWallpaperChecks()
                         // A re-apply never prunes: the user did not ask for it, so it
                         // must not cost another Space its wallpaper.
                         if !automatic { Self.pruneRenderedWallpapers(keeping: dir) }
@@ -415,7 +459,9 @@ final class WallpaperManager: ObservableObject {
     /// every zoom level instead of accelerating as you zoom in. Silent, as above.
     func pan(dx: CGFloat, dy: CGFloat) {
         guard canPan else { return }
-        offset = CGSize(width: offset.width + dx / zoom, height: offset.height + dy / zoom)
+        let from = effectiveOffset
+        offset = WallpaperGeometry.clampOffset(
+            CGSize(width: from.width + dx / zoom, height: from.height + dy / zoom), to: panLimit)
     }
 
     /// Discrete zoom step from a menu command or keyboard shortcut, announced.
@@ -428,25 +474,31 @@ final class WallpaperManager: ObservableObject {
     /// Discrete pan step from a menu command or keyboard shortcut, announced.
     func nudgePan(dx: CGFloat, dy: CGFloat) {
         guard canPan else {
-            Accessibility.announce("Zoom in before panning.")
+            Accessibility.announce("The whole image is already shown.")
             return
         }
-        let before = offset
+        let before = effectiveOffset
         pan(dx: dx, dy: dy)
-        Accessibility.announce(offset == before ? "Edge of the image reached." : framingSummary)
+        Accessibility.announce(effectiveOffset == before ? "Edge of the image reached." : framingSummary)
     }
 
     /// Spoken description of the current zoom and pan.
     var framingSummary: String {
         guard isFramed else { return "Showing the whole image." }
-        let pct = Int((zoom * 100).rounded())
-        guard canPan else { return "Zoom \(pct) percent." }
-        let limit = WallpaperGeometry.maxOffset(zoom: zoom)
-        guard limit > 0 else { return "Zoom \(pct) percent." }
-        // Report position within the pannable range, where 50 percent is centred.
-        let h = Accessibility.percent((offset.width / limit + 1) / 2)
-        let v = Accessibility.percent((1 - offset.height / limit) / 2)
-        return "Zoom \(pct) percent. Horizontal \(h) percent, vertical \(v) percent."
+        let summary = "Zoom \(Int((zoom * 100).rounded())) percent."
+        // Report position within the pannable range, where 50 percent is centred,
+        // on the axes that have one.
+        let limit = panLimit, at = effectiveOffset
+        var position: [String] = []
+        if limit.width > Self.leastPan {
+            position.append("horizontal \(Accessibility.percent((at.width / limit.width + 1) / 2)) percent")
+        }
+        if limit.height > Self.leastPan {
+            position.append("vertical \(Accessibility.percent((1 - at.height / limit.height) / 2)) percent")
+        }
+        guard !position.isEmpty else { return summary }
+        let joined = position.joined(separator: ", ")
+        return "\(summary) \(joined.prefix(1).uppercased() + joined.dropFirst())."
     }
 
     // MARK: - Presets
@@ -589,12 +641,75 @@ final class WallpaperManager: ObservableObject {
         if previous.count != displayCount || previous.arrangement != layout.arrangement {
             Accessibility.announce(arrangementSummary)
         }
+        forgetWallpaperChecks()
         // macOS drops a spanned wallpaper when displays change. The Dock moving and
         // the like post this notification too, and leave the wallpaper alone.
-        // An apply still running counts too: it may be the first, and it is
-        // rendering for the displays as they were.
-        if autoReapply, applied != nil || isProcessing, previous.displays != displayStates {
+        guard previous.displays != displayStates else { return }
+        if !autoReapply {
+            // It may have been dropped, and replaced by hand since.
+            wallpaperIsUp = false
+        } else if (applied != nil && wallpaperIsUp) || isProcessing || pendingReapply != nil {
+            // An apply still running counts too: it may be the first, and it is
+            // rendering for the displays as they were.
             scheduleReapply()
+        }
+    }
+
+    // MARK: - Wallpapers chosen elsewhere
+
+    /// Notice when the user picks another wallpaper outside the app, so a display
+    /// change does not put the applied one back over it. macOS does not announce
+    /// this, and by the time the displays change it is too late to tell their
+    /// choice from macOS dropping the wallpaper, so look every few seconds; one
+    /// look takes under a millisecond.
+    private func watchWallpaper() {
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.screensDidWakeNotification] {
+            center.addObserver(self, selector: #selector(forgetWallpaperChecks), name: name, object: nil)
+        }
+        checkWallpaper()
+        let timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
+            Task { @MainActor in self.checkWallpaper() }
+        }
+        timer.tolerance = 1
+    }
+
+    /// Start over: another Space has its own wallpaper, and macOS may drop ours
+    /// when displays change or wake, so a display no longer showing it after one
+    /// of those says nothing about what the user chose.
+    @objc private func forgetWallpaperChecks() {
+        displaysShowingIt = []
+        missedChecks = 0
+    }
+
+    private func checkWallpaper() {
+        guard applied != nil, !isProcessing, pendingReapply == nil,
+              let own = try? AppSupport.directory().standardizedFileURL.path + "/" else { return }
+        var attached: Set<CGDirectDisplayID> = [], showing: Set<CGDirectDisplayID> = []
+        for screen in NSScreen.screens {
+            guard let id = Self.displayID(of: screen) else { continue }
+            attached.insert(id)
+            if NSWorkspace.shared.desktopImageURL(for: screen)?.standardizedFileURL.path.hasPrefix(own) == true {
+                showing.insert(id)
+            }
+        }
+        if displaysShowingIt.intersection(attached).isSubset(of: showing) {
+            missedChecks = 0
+            displaysShowingIt.formUnion(showing)
+            if !showing.isEmpty { wallpaperIsUp = true }
+            return
+        }
+        // Twice in a row, in case a Space or display change is just under way and
+        // its notification has yet to arrive.
+        missedChecks += 1
+        guard missedChecks >= 2 else { return }
+        forgetWallpaperChecks()
+        wallpaperIsUp = false
+        applied = nil
+        if autoReapply {
+            setStatus("The wallpaper was changed outside the app, so it will not be re-applied automatically.",
+                      error: false)
         }
     }
 
@@ -612,7 +727,7 @@ final class WallpaperManager: ObservableObject {
                 self.reapplyQueuedWhileBusy = true
                 return
             }
-            guard self.autoReapply, let applied = self.applied else { return }
+            guard self.autoReapply, self.wallpaperIsUp, let applied = self.applied else { return }
             self.render(applied, automatic: true)
         }
     }
@@ -736,7 +851,8 @@ final class WallpaperManager: ObservableObject {
 
         if let saved = decoded(AppliedWallpaper.self, Keys.applied) {
             applied = saved
-        } else if let path = defaults.string(forKey: Keys.legacyAppliedImagePath),
+        } else if defaults.object(forKey: Keys.applied) == nil,   // not merely cleared since
+                  let path = defaults.string(forKey: Keys.legacyAppliedImagePath),
                   path == defaults.string(forKey: Keys.lastImagePath) {
             let framing = savedFraming()
             applied = AppliedWallpaper(imagePath: path, zoom: framing.zoom, offset: framing.offset,
@@ -758,12 +874,11 @@ final class WallpaperManager: ObservableObject {
         defaults.set(Double(offset.height), forKey: Keys.offsetY)
     }
 
-    /// Set zoom and pan together. Zoom goes first because it determines how far the
-    /// offset is allowed to travel — assigning them the other way round would clamp
-    /// the offset against the previous zoom.
+    /// Set zoom and pan together. Zoom goes first because changing it pulls the
+    /// offset in to what this desk allows, and a saved one is kept whole.
     private func applyFraming(zoom newZoom: CGFloat, offset newOffset: CGSize) {
         zoom = min(max(newZoom, Self.minZoom), Self.maxZoom)
-        offset = WallpaperGeometry.clampOffset(newOffset, zoom: zoom)
+        offset = newOffset
         // The observers save only a change, but what is stored may still be the
         // previous image's framing if its restore never landed.
         persistFraming()
@@ -996,10 +1111,12 @@ final class WallpaperManager: ObservableObject {
     enum WallpaperError: LocalizedError {
         case renderFailed
         case imageMissing(String)
+        case imageChanged(String)
         var errorDescription: String? {
             switch self {
             case .renderFailed:           return "Failed to render image slice."
             case .imageMissing(let name): return "“\(name)” could not be found. Reconnect its drive or open the image again."
+            case .imageChanged(let name): return "“\(name)” has changed since it was applied. Open it and apply it again to use it on this desk."
             }
         }
     }

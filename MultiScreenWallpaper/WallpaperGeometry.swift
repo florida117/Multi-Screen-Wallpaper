@@ -169,6 +169,49 @@ public enum WallpaperGeometry {
                       width: w, height: h)
     }
 
+    /// How far the image can be panned either way before its edge reaches the
+    /// displays, as a fraction of its full size on each axis.
+    ///
+    /// This goes past `maxOffset` when the image is a different shape from the
+    /// desk. What is visible at `zoom` is then more than the displays can show, so
+    /// once it has reached the image's edge there is still a trimmed part to bring
+    /// in (see `trimAlignment`). Without that, the image's ends could never be shown.
+    public static func panLimit(for image: CGSize, zoom: CGFloat, unionBox u: CGRect) -> CGSize {
+        let limit = maxOffset(zoom: zoom)
+        guard image.width > 0, image.height > 0, u.width > 0, u.height > 0 else {
+            return CGSize(width: limit, height: limit)
+        }
+        let z = max(1, zoom)
+        let shown = centerCrop(CGRect(x: 0, y: 0, width: image.width / z, height: image.height / z),
+                               toAspect: u.width / u.height)
+        return CGSize(width: max(limit, (1 - shown.width / image.width) / 2),
+                      height: max(limit, (1 - shown.height / image.height) / 2))
+    }
+
+    /// Clamp a pan offset to `limit` either way on each axis.
+    public static func clampOffset(_ offset: CGSize, to limit: CGSize) -> CGSize {
+        CGSize(width: min(max(offset.width, -limit.width), limit.width),
+               height: min(max(offset.height, -limit.height), limit.height))
+    }
+
+    /// Which part of the visible image to keep where it has to be trimmed: 0...1
+    /// per axis, 0 being left/bottom and 1 right/top.
+    ///
+    /// Centred until a pan has taken the visible region to the image's edge. The
+    /// rest of the pan, up to `panLimit`, then goes into sliding the trim along.
+    public static func trimAlignment(for image: CGSize, zoom: CGFloat, offset: CGSize,
+                                     unionBox: CGRect) -> CGPoint {
+        let inner = maxOffset(zoom: zoom)
+        let limit = panLimit(for: image, zoom: zoom, unionBox: unionBox)
+        func unit(_ offset: CGFloat, _ limit: CGFloat) -> CGFloat {
+            let room = limit - inner
+            guard room > 1e-6 else { return 0.5 }   // nothing trimmed on this axis
+            let beyond = min(max(abs(offset) - inner, 0), room) / room
+            return 0.5 + (offset < 0 ? -beyond : beyond) / 2
+        }
+        return CGPoint(x: unit(offset.width, limit.width), y: unit(offset.height, limit.height))
+    }
+
     /// The bounding box that encloses every display frame.
     public static func unionBox(_ frames: [CGRect]) -> CGRect {
         guard !frames.isEmpty else { return .zero }
@@ -254,9 +297,12 @@ public enum WallpaperGeometry {
         }
     }
 
+    /// The alignment that trims equally from both sides.
+    public static let centred = CGPoint(x: 0.5, y: 0.5)
+
     /// Center-crop `rect` to `targetAspect` (width / height), trimming the longer axis.
     public static func centerCrop(_ rect: CGRect, toAspect targetAspect: CGFloat) -> CGRect {
-        alignedCrop(rect, toAspect: targetAspect, alignment: CGPoint(x: 0.5, y: 0.5))
+        alignedCrop(rect, toAspect: targetAspect, alignment: centred)
     }
 
     /// Crop `rect` to `targetAspect`, sliding the crop along whichever axis gets
@@ -300,42 +346,49 @@ public enum WallpaperGeometry {
     /// rectangle rather than an alignment.
     ///
     /// Uniformly aligned displays reduce to the centre crop exactly, so this only
-    /// moves anything for arrangements that really are staggered.
+    /// moves anything for arrangements that really are staggered. `alignment` (see
+    /// `trimAlignment`) slides the desk as a whole when the user pans that far.
     public static func arrangedCrop(_ rect: CGRect, toAspect targetAspect: CGFloat,
                                     frame: CGRect, union: CGRect,
-                                    arrangement: DisplayArrangement) -> CGRect {
+                                    arrangement: DisplayArrangement,
+                                    alignment: CGPoint = centred) -> CGRect {
         guard rect.width > 0, rect.height > 0, targetAspect > 0 else { return rect }
-        let centred = centerCrop(rect, toAspect: targetAspect)
-        guard arrangement != .grid else { return centred }
+        guard arrangement != .grid else { return centerCrop(rect, toAspect: targetAspect) }
+        let crop = alignedCrop(rect, toAspect: targetAspect, alignment: alignment)
+        // Where the desk's lower or left edge goes. A desk with no room to slide
+        // stays centred, and its crops are clamped to `rect` below.
+        func bandStart(_ start: CGFloat, slack: CGFloat, _ unit: CGFloat) -> CGFloat {
+            start + slack * (slack > 0 ? unit : 0.5)
+        }
 
         let srcAspect = rect.width / rect.height
         switch arrangement {
         case .row:
             // The vertical is free only when height is what gets trimmed.
-            guard srcAspect <= targetAspect, frame.height > 0, union.height > 0 else { return centred }
-            let cropH = centred.height
+            guard srcAspect <= targetAspect, frame.height > 0, union.height > 0 else { return crop }
+            let cropH = crop.height
             // Image units consumed per point of physical height. Equal across
             // displays when the splits are proportional, which is what makes the
             // shared mapping continuous rather than merely ordered.
             let rate = cropH / frame.height
-            let bandMinY = rect.minY + (rect.height - rate * union.height) / 2
+            let bandMinY = bandStart(rect.minY, slack: rect.height - rate * union.height, alignment.y)
             let y = bandMinY + rate * (frame.minY - union.minY)
-            return CGRect(x: centred.minX,
+            return CGRect(x: crop.minX,
                           y: min(max(y, rect.minY), rect.maxY - cropH),
-                          width: centred.width, height: cropH)
+                          width: crop.width, height: cropH)
 
         case .column:
-            guard srcAspect >= targetAspect, frame.width > 0, union.width > 0 else { return centred }
-            let cropW = centred.width
+            guard srcAspect >= targetAspect, frame.width > 0, union.width > 0 else { return crop }
+            let cropW = crop.width
             let rate = cropW / frame.width
-            let bandMinX = rect.minX + (rect.width - rate * union.width) / 2
+            let bandMinX = bandStart(rect.minX, slack: rect.width - rate * union.width, alignment.x)
             let x = bandMinX + rate * (frame.minX - union.minX)
             return CGRect(x: min(max(x, rect.minX), rect.maxX - cropW),
-                          y: centred.minY,
-                          width: cropW, height: centred.height)
+                          y: crop.minY,
+                          width: cropW, height: crop.height)
 
         case .grid:
-            return centred
+            return crop
         }
     }
 
@@ -348,13 +401,17 @@ public enum WallpaperGeometry {
     /// splitting: left to `arrangedCrop`, each slice would lose its share from both
     /// sides, and the image would skip a strip at every seam. An image that is not
     /// longer than the desk is returned whole, as is any grid (see `gridCell`).
+    /// `alignment` (see `trimAlignment`) decides how the excess is shared between
+    /// the two ends.
     public static func splitRegion(in extent: CGRect, unionBox u: CGRect,
-                                   arrangement: DisplayArrangement) -> CGRect {
+                                   arrangement: DisplayArrangement,
+                                   alignment: CGPoint = centred) -> CGRect {
         guard extent.width > 0, extent.height > 0, u.width > 0, u.height > 0 else { return extent }
         let deskAspect = u.width / u.height, aspect = extent.width / extent.height
+        var trimmed: CGRect { alignedCrop(extent, toAspect: deskAspect, alignment: alignment) }
         switch arrangement {
-        case .row:    return aspect > deskAspect ? centerCrop(extent, toAspect: deskAspect) : extent
-        case .column: return aspect < deskAspect ? centerCrop(extent, toAspect: deskAspect) : extent
+        case .row:    return aspect > deskAspect ? trimmed : extent
+        case .column: return aspect < deskAspect ? trimmed : extent
         case .grid:   return extent
         }
     }
@@ -387,26 +444,29 @@ public enum WallpaperGeometry {
         guard !orderedFrames.isEmpty, aspects.count == orderedFrames.count else { return [] }
         let ext = visibleExtent(imageExtent, zoom: zoom, offset: offset)
         let union = unionBox(orderedFrames)
-        let region = splitRegion(in: ext, unionBox: union, arrangement: arrangement)
+        let alignment = trimAlignment(for: imageExtent.size, zoom: zoom, offset: offset, unionBox: union)
+        let region = splitRegion(in: ext, unionBox: union, arrangement: arrangement, alignment: alignment)
         let cuts: [CGFloat] = [0] + effectiveFractions(fractions, orderedFrames: orderedFrames,
                                                        arrangement: arrangement, axis: axis) + [1]
         return orderedFrames.indices.map { i in
             let slice = arrangement == .grid
-                ? gridCell(in: ext, screenFrame: orderedFrames[i], unionBox: union)
+                ? gridCell(in: ext, screenFrame: orderedFrames[i], unionBox: union, alignment: alignment)
                 : sliceRect(in: region, axis: axis, cuts: cuts, index: i)
             return arrangedCrop(slice, toAspect: aspects[i], frame: orderedFrames[i],
-                                union: union, arrangement: arrangement)
+                                union: union, arrangement: arrangement, alignment: alignment)
         }
     }
 
     /// The region of `extent` a grid display receives. The union box is first
-    /// fitted to `extent` at its own aspect (trimming the image's excess, centred),
+    /// fitted to `extent` at its own aspect (trimming the image's excess as
+    /// `alignment` says, equally from both sides unless panned further),
     /// so every display samples the image at the same scale on both axes and a
     /// feature crossing any seam stays continuous. Mapping the union straight onto
     /// the extent instead would stretch one axis whenever their aspects differ.
-    public static func gridCell(in extent: CGRect, screenFrame f: CGRect, unionBox u: CGRect) -> CGRect {
+    public static func gridCell(in extent: CGRect, screenFrame f: CGRect, unionBox u: CGRect,
+                                alignment: CGPoint = centred) -> CGRect {
         guard u.width > 0, u.height > 0 else { return extent }
-        let region = centerCrop(extent, toAspect: u.width / u.height)
+        let region = alignedCrop(extent, toAspect: u.width / u.height, alignment: alignment)
         return proportionalRect(in: region, screenFrame: f, unionBox: u)
     }
 

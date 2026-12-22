@@ -621,6 +621,81 @@ final class WallpaperGeometryTests: XCTestCase {
         XCTAssertEqual(WallpaperGeometry.splitRegion(in: wide, unionBox: .zero, arrangement: .row), wide)
     }
 
+    // MARK: panning to the image's ends
+
+    private let pair = [CGRect(x: 0, y: 0, width: 2560, height: 1440),
+                        CGRect(x: 2560, y: 0, width: 2560, height: 1440)]
+
+    /// Crops on `pair` (or `frames`) with the pan pushed as far as it goes.
+    private func pannedCrops(image: CGSize, frames: [CGRect], zoom: CGFloat,
+                             towards direction: CGSize) -> [CGRect] {
+        let layout = WallpaperGeometry.analyzeLayout(frames: frames)
+        let ordered = layout.order.map { frames[$0] }
+        let limit = WallpaperGeometry.panLimit(for: image, zoom: zoom, unionBox: WallpaperGeometry.unionBox(frames))
+        return WallpaperGeometry.displayCrops(
+            in: CGRect(origin: .zero, size: image), zoom: zoom,
+            offset: CGSize(width: limit.width * direction.width, height: limit.height * direction.height),
+            arrangement: layout.arrangement, axis: layout.axis, fractions: [],
+            orderedFrames: ordered, aspects: ordered.map { $0.width / $0.height })
+    }
+
+    func testEveryEdgeOfTheImageCanBeReached() {
+        let grid = [CGRect(x: 0, y: 1440, width: 2560, height: 1440), CGRect(x: 2560, y: 1440, width: 2560, height: 1440),
+                    CGRect(x: 0, y: 0, width: 2560, height: 1440), CGRect(x: 2560, y: 0, width: 2560, height: 1440)]
+        let column = [CGRect(x: 0, y: 1440, width: 2560, height: 1440), CGRect(x: 0, y: 0, width: 2560, height: 1440)]
+        let staggered = [CGRect(x: 0, y: 0, width: 2048, height: 1152), CGRect(x: 2048, y: 0, width: 2048, height: 1152),
+                         CGRect(x: -1512, y: -288, width: 1512, height: 982)]
+        for frames in [pair, grid, column, staggered, [pair[0]]] {
+            for image in [CGSize(width: 12000, height: 2000), CGSize(width: 3000, height: 4000)] {
+                for zoom in [1, 1.3, 2, 4] as [CGFloat] {
+                    let low = WallpaperGeometry.unionBox(pannedCrops(image: image, frames: frames, zoom: zoom,
+                                                                     towards: CGSize(width: -1, height: -1)))
+                    let high = WallpaperGeometry.unionBox(pannedCrops(image: image, frames: frames, zoom: zoom,
+                                                                      towards: CGSize(width: 1, height: 1)))
+                    XCTAssertEqual(low.minX, 0, accuracy: 1e-6)
+                    XCTAssertEqual(low.minY, 0, accuracy: 1e-6)
+                    XCTAssertEqual(high.maxX, image.width, accuracy: 1e-6)
+                    XCTAssertEqual(high.maxY, image.height, accuracy: 1e-6)
+                    // And never past them.
+                    XCTAssertGreaterThanOrEqual(high.minX, -1e-6)
+                    XCTAssertLessThanOrEqual(low.maxX, image.width + 1e-6)
+                }
+            }
+        }
+    }
+
+    func testPanningKeepsTheSeamWhole() {
+        let crops = pannedCrops(image: CGSize(width: 12000, height: 2000), frames: pair, zoom: 1,
+                                towards: CGSize(width: -1, height: 0))
+        XCTAssertEqual(crops[0].maxX, crops[1].minX, accuracy: 1e-6)
+        XCTAssertEqual(crops[0].width, crops[1].width, accuracy: 1e-6)
+    }
+
+    func testPanMovesTheDisplaysSteadilyPastTheVisibleRegionsLimit() {
+        // At 2x the visible region stops at an offset of 0.25; the trim takes over
+        // there, and the displays must keep moving at the same rate.
+        let image = CGSize(width: 12000, height: 2000)
+        func left(_ x: CGFloat) -> CGFloat {
+            WallpaperGeometry.displayCrops(in: CGRect(origin: .zero, size: image), zoom: 2,
+                                           offset: CGSize(width: x, height: 0), arrangement: .row, axis: .horizontal,
+                                           fractions: [0.5], orderedFrames: pair, aspects: [16.0 / 9, 16.0 / 9])[0].minX
+        }
+        for x in [0.1, 0.2, 0.24, 0.3] as [CGFloat] {
+            XCTAssertEqual(left(x + 0.02) - left(x), 0.02 * image.width, accuracy: 1e-6)
+        }
+    }
+
+    func testNoPanWhenTheImageFitsTheDesk() {
+        let limit = WallpaperGeometry.panLimit(for: CGSize(width: 5120, height: 1440), zoom: 1,
+                                               unionBox: WallpaperGeometry.unionBox(pair))
+        XCTAssertEqual(limit.width, 0, accuracy: 1e-9)
+        XCTAssertEqual(limit.height, 0, accuracy: 1e-9)
+        XCTAssertEqual(WallpaperGeometry.trimAlignment(for: CGSize(width: 5120, height: 1440), zoom: 1,
+                                                       offset: CGSize(width: 0.4, height: 0.4),
+                                                       unionBox: WallpaperGeometry.unionBox(pair)),
+                       WallpaperGeometry.centred)
+    }
+
     // MARK: SplitLayout / SplitMemory
 
     private func row(_ widths: [CGFloat]) -> SplitLayout {
