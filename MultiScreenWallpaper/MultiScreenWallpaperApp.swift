@@ -61,7 +61,7 @@ struct MultiScreenWallpaperApp: App {
                     .disabled(noImage || !manager.isFramed)
 
                 // Panning moves the visible window, so the image itself goes the
-                // other way, as when it is dragged on the canvas.
+                // other way on the displays.
                 Menu("Move Image") {
                     Button("Left")  { manager.nudgePan(dx:  panStep, dy: 0) }
                         .keyboardShortcut(.leftArrow, modifiers: .option)

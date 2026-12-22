@@ -32,14 +32,14 @@ See the [v1.5 release notes](../../releases/tag/v1.5) for the full list, or the 
 - **Any arrangement** — horizontal rows (including staggered ones, such as a laptop below its monitors), vertical columns, and grids are all handled: rows/columns get draggable split lines, while grids map each display to the image region matching its physical position
 - **Desk preview** — see each display where it physically sits, showing exactly what an apply will put on it
 - **Draggable split lines** — adjust exactly where the image is divided between screens with N−1 interactive split lines for N displays; they start out proportional to each display's size, so a wide screen beside a narrow one gets a correspondingly wider slice and the image stays continuous across the seam
-- **Zoom and reposition** — zoom into the image and drag it to choose exactly which part gets spanned, instead of always taking the centre. Pinch or use ⌘+ / ⌘− and ⌘0, drag the image or nudge it with ⌥ arrows. Panning is bounded so every display always shows real image, never blank margin
+- **Zoom and reposition** — zoom into the image and drag it to choose exactly which part gets spanned, instead of always taking the centre. Pinch or use ⌘+ / ⌘− and ⌘0, drag the image or nudge it with ⌥ arrows. An image that is a different shape from your desk can be moved without zooming too, to choose which part is trimmed. Panning is bounded so every display always shows real image, never blank margin
 - **Presets** — save an image together with its split positions, zoom and position, and reload it later from the sidebar or the Presets menu (⌘S to save). A preset keeps separate splits for each desk it is used on
 - **Keyboard & VoiceOver control** — every action has a menu command and shortcut; split lines are exposed to VoiceOver as adjustable sliders and each display's slice as a described section, so grid layouts are navigable too
 - **Accessibility preferences** — Increase Contrast, Reduce Transparency and the system text size all change how the canvas draws; status changes and display reconfigurations are announced to VoiceOver
 - **Follows your macOS display arrangement** — each display's slice is cropped to that screen's exact aspect ratio and positioned to match where the display physically sits in System Settings › Displays › Arrange. Mount one monitor higher than its neighbour and the image steps up with it, so a horizon crossing the bezel stays level. Displays that sit level with each other crop from the centre, exactly as before
 - **Live crop preview** — the canvas dims the margins each screen will trim, so what you see in the preview is exactly what lands on the wall
 - **Live display tracking** — connecting, disconnecting, or rotating a display updates the split lines, labels, and crop preview immediately
-- **Reapply on display change** — optionally re-apply the wallpaper automatically when displays are connected, disconnected, or rearranged (macOS drops spanned wallpapers on such changes). This works across relaunches while the app is running, and re-applies what you last applied — never an image, preset, split or zoom you have not applied yet
+- **Reapply on display change** — optionally re-apply the wallpaper automatically when displays are connected, disconnected, or rearranged (macOS drops spanned wallpapers on such changes). This works across relaunches while the app is running, and re-applies what you last applied — never an image, preset, split or zoom you have not applied yet. If the image file has changed since, it reuses the finished wallpaper for that desk or asks you to apply again. Choosing another wallpaper outside the app, such as in System Settings, stops it until your next apply
 - **Session restore** — the last image, split positions, zoom and position are remembered across launches. Splits are remembered per desk, so undocking and docking again brings yours back
 - **Wide-gamut aware** — Display P3 sources are written at 16-bit to avoid banding
 - **Multi-display support** — works with any number of connected displays, including mixed resolutions and sizes
@@ -52,7 +52,7 @@ See the [v1.5 release notes](../../releases/tag/v1.5) for the full list, or the 
 1. Open the app
 2. Load a panoramic image via **⌘O**, the **Open Image…** button, or drag and drop onto the source canvas
 3. The desk preview at the top shows what each display will get; the source canvas below shows the image with split lines dividing it between your displays. Each display starts with a share proportional to its size, so the image stays at one scale across the seams
-4. Drag any split line to adjust where the image is divided, and zoom (pinch, ⌘+ / ⌘−) and drag the image to choose which part is spanned. Dimmed areas are trimmed to fit each display's shape
+4. Drag any split line to adjust where the image is divided, and zoom (pinch, ⌘+ / ⌘−) and drag the image (or, at 100%, the lit area) to choose which part is spanned. Dimmed areas are trimmed to fit each display's shape
 5. Press **Apply to N Displays** (⌘↩) to set the wallpaper on every display
 6. Optionally save the setup as a preset (⌘S) to come back to it later
 
@@ -66,7 +66,7 @@ See the [v1.5 release notes](../../releases/tag/v1.5) for the full list, or the 
 | ⌘R | Reset the split lines to proportional spacing |
 | ⌘+ or ⌘= / ⌘− | Zoom in / out |
 | ⌘0 | Fit the whole image again |
-| ⌥ + arrows | Move the zoomed image |
+| ⌥ + arrows | Move the image |
 | ←/→ or ↑/↓ | Move the selected split line (⇧ for larger steps) |
 | Cross-axis arrows | Select the previous / next split line |
 | Home / End | Move the selected split line to its limit |
@@ -85,7 +85,7 @@ All image processing runs on a background thread to keep the UI responsive:
 
 1. The source image is loaded via `CIImage` with EXIF orientation applied — the on-screen preview uses the same pipeline, so it matches the applied result exactly
 2. The connected displays are classified as a **row**, **column**, or **grid** (`WallpaperGeometry.analyzeLayout`). Rows and columns divide the image by the split lines; grids map each display to the image region matching its physical position
-3. Zoom and pan pick the visible part of the image. If that is longer than the whole desk, the excess is trimmed from its outer ends, never at a seam; what is left is divided into one slice (or grid cell) per display
+3. Zoom and pan pick the visible part of the image. If that is longer than the whole desk, the excess is trimmed from its outer ends (evenly, unless you have panned towards one), never at a seam; what is left is divided into one slice (or grid cell) per display
 4. Each slice is cropped to that screen's exact pixel aspect ratio, positioned to match where the display sits in the arrangement (`WallpaperGeometry.arrangedCrop`), so a display mounted higher shows a higher band of the image. Displays that sit level crop from the centre
 5. The result is scaled to the screen's native pixel dimensions
 6. The processed image is written to a PNG in the app's Application Support directory (16-bit for wide-gamut sources, 8-bit otherwise)
