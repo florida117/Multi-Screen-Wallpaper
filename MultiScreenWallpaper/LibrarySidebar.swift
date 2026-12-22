@@ -72,7 +72,9 @@ struct LibrarySidebar: View {
             VStack(alignment: .leading, spacing: 6) {
                 thumbnail(for: preset, isAvailable: isAvailable)
                     .frame(height: 44)
-                    .frame(maxWidth: .infinity)
+                    // The explicit minimum lets the frame be narrower than a wide
+                    // panorama scaled to fill it, which would stretch the card.
+                    .frame(minWidth: 0, maxWidth: .infinity)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                 Text(preset.name)
                     .font(isActive ? .body.weight(.semibold) : .body)
