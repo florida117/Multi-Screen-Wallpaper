@@ -7,9 +7,12 @@ on:
 
 jobs:
   test-and-build:
-    runs-on: macos-15
+    # Intel, because GitHub has been short of Apple silicon Macs since November 2026
+    # and jobs were cancelled before they started. Go back to macos-15 once this is
+    # fixed: https://github.com/actions/runner-images/issues/15291
+    runs-on: macos-15-intel
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Unit tests (geometry and preset store)
         run: swift test --package-path GeometryPackage
